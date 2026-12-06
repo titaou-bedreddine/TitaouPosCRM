@@ -5,6 +5,7 @@
 
 use super::{self as cloud, pull};
 use crate::database::DbState;
+use chrono::Datelike;
 use serde_json::Value;
 use tauri::State;
 
@@ -770,6 +771,162 @@ pub fn cloud_add_truck_trip_expense(
             }),
         )
         .map(|_| ())
+}
+
+/// Shared org business flags (migration 0061): pack-pricing mode + weekly
+/// itinerary visibility. Read by BOTH apps — the POS syncs its local
+/// `pack_pricing_mode` setting with this on POS mount.
+#[tauri::command]
+pub fn cloud_get_org_flags() -> Result<Value, String> {
+    let client = cloud::ensure_session()?;
+    let rows = client.select("organizations", "pricing_mode, itinerary_enabled", &[])?;
+    Ok(rows
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| serde_json::json!({})))
+}
+
+/// Write the shared flags through the set_org_flags RPC (nulls skip, so a
+/// toggle only sends its own field).
+#[tauri::command]
+pub fn cloud_set_org_flags(
+    pricing_mode: Option<String>,
+    itinerary_enabled: Option<bool>,
+) -> Result<(), String> {
+    let client = cloud::ensure_session()?;
+    client
+        .rpc(
+            "set_org_flags",
+            serde_json::json!({
+                "p_pricing_mode": pricing_mode,
+                "p_itinerary_enabled": itinerary_enabled,
+            }),
+        )
+        .map(|_| ())
+}
+
+/// Active org clients for the itinerary editor (id/name/address/balance/
+/// coords/visit_days), alphabetical.
+#[tauri::command]
+pub fn cloud_list_clients(limit: Option<i64>) -> Result<Value, String> {
+    let client = cloud::ensure_session()?;
+    let rows = client.select(
+        "clients",
+        "id, name, phone, address, current_balance, latitude, longitude, visit_days",
+        &[
+            ("is_active", "eq.true".into()),
+            ("order", "name.asc".into()),
+            ("limit", (limit.unwrap_or(2000)).to_string()),
+        ],
+    )?;
+    Ok(Value::Array(rows))
+}
+
+/// One truck's weekly itinerary for a weekday (Postgres dow semantics,
+/// 0=Sunday..6=Saturday): the latest truck-bound route whose route_date
+/// matches the weekday, with its ordered client stops. Null route = no
+/// itinerary that day (migration 0061).
+#[tauri::command]
+pub fn cloud_get_itinerary(truck_id: String, weekday: i32) -> Result<Value, String> {
+    let client = cloud::ensure_session()?;
+    let routes = client.select(
+        "routes",
+        "id, route_date, status, name",
+        &[
+            ("truck_id", format!("eq.{truck_id}")),
+            ("order", "route_date.desc".into()),
+            ("limit", "100".into()),
+        ],
+    )?;
+    let route = routes.into_iter().find(|r| {
+        let date = r["route_date"].as_str().unwrap_or("");
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+            .map(|d| d.weekday().num_days_from_sunday() as i32 == weekday)
+            .unwrap_or(false)
+    });
+    let Some(route) = route else {
+        return Ok(serde_json::json!({ "route": null, "stops": [] }));
+    };
+    let stops = client.select(
+        "route_stops",
+        "id, stop_order, status, clients(id, name, address, current_balance)",
+        &[
+            (
+                "route_id",
+                format!("eq.{}", route["id"].as_str().unwrap_or_default()),
+            ),
+            ("order", "stop_order.asc".into()),
+        ],
+    )?;
+    Ok(serde_json::json!({ "route": route, "stops": stops }))
+}
+
+/// Save (or replace) a truck's weekly itinerary for a weekday — the ordered
+/// client ids become ordered stops (upsert_truck_itinerary RPC, 0061).
+/// Returns the route id.
+#[tauri::command]
+pub fn cloud_save_itinerary(
+    truck_id: String,
+    weekday: i32,
+    client_ids: Vec<String>,
+) -> Result<String, String> {
+    let client = cloud::ensure_session()?;
+    let v = client.rpc(
+        "upsert_truck_itinerary",
+        serde_json::json!({
+            "p_truck_id": truck_id,
+            "p_weekday": weekday,
+            "p_client_ids": client_ids,
+        }),
+    )?;
+    Ok(v.as_str().unwrap_or_default().to_string())
+}
+
+/// Remove a truck's weekly itinerary for a weekday.
+#[tauri::command]
+pub fn cloud_delete_itinerary(truck_id: String, weekday: i32) -> Result<(), String> {
+    let client = cloud::ensure_session()?;
+    client
+        .rpc(
+            "delete_truck_itinerary",
+            serde_json::json!({ "p_truck_id": truck_id, "p_weekday": weekday }),
+        )
+        .map(|_| ())
+}
+
+/// Today's truck itineraries (truck-bound routes anchored to today's date),
+/// each with ordered stops + client coords — the map polyline source.
+#[tauri::command]
+pub fn cloud_today_itineraries() -> Result<Value, String> {
+    let client = cloud::ensure_session()?;
+    let today = chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    let routes = client.select(
+        "routes",
+        "id, truck_id, route_date, trucks(name)",
+        &[
+            ("truck_id", "not.is.null".into()),
+            ("route_date", format!("eq.{today}")),
+        ],
+    )?;
+    let mut out = Vec::new();
+    for route in routes {
+        let stops = client.select(
+            "route_stops",
+            "stop_order, clients(id, name, address, current_balance, latitude, longitude)",
+            &[
+                (
+                    "route_id",
+                    format!("eq.{}", route["id"].as_str().unwrap_or_default()),
+                ),
+                ("order", "stop_order.asc".into()),
+            ],
+        )?;
+        out.push(serde_json::json!({ "route": route, "stops": stops }));
+    }
+    Ok(Value::Array(out))
 }
 
 /// Canonical per-trip totals (history list + dashboard card).

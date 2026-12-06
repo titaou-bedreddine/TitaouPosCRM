@@ -11,7 +11,7 @@
  * All inputs are plain data (sale + items + shop settings), so callers
  * never re-implement layout or option parsing.
  */
-import { buildProfessionalReceiptHtml, type ProReceiptOptions } from './professionalReceipt';
+import { buildProfessionalReceiptHtml, type ProReceiptOptions, type ProSection } from './professionalReceipt';
 import { getLanguage } from '../i18n';
 
 export interface UnifiedReceiptItem {
@@ -48,6 +48,8 @@ export interface UnifiedReceiptContext {
   versementRemaining?: number;
   /** Déchargement fee (informational): drawer net = grandTotal − fee. */
   loadingFee?: number;
+  /** Detail blocks (versements / dépenses / créances) on recaps + reports. */
+  sections?: ProSection[];
 }
 
 function bool(s: Record<string, any>, key: string, dflt = true): boolean {
@@ -89,6 +91,7 @@ function proOptionsFromContext(c: UnifiedReceiptContext): ProReceiptOptions {
     subtotal: c.subtotal,
     discount: c.discount,
     grandTotal: c.grandTotal,
+    sections: c.sections,
     loadingFee: c.loadingFee,
     amountPaid: c.amountPaid,
     change: c.change,
@@ -195,6 +198,19 @@ export function buildEscposReceipt(c: UnifiedReceiptContext, width: 32 | 42 | 48
     const name = (i.isRefund ? '[R] ' : '') + i.name.slice(0, width - 1);
     out += name + '\n';
     out += escposRow(`  ${i.quantity} x ${escposMoney(i.unitPrice)}`, escposMoney(i.totalPrice), width);
+  }
+  // Detail sections (versements / dépenses / créances) — same content the
+  // graphic template prints.
+  for (const sec of c.sections ?? []) {
+    if (sec.rows.length === 0 && !sec.footerLine) continue;
+    out += '-'.repeat(width) + '\n';
+    out += sec.title.slice(0, width) + '\n';
+    for (const r of sec.rows) {
+      const label = (r.label + (r.notes ? ` (${r.notes})` : '')).slice(0, width - 1);
+      out += escposRow(label, r.value, width);
+    }
+    if (sec.footerLine) out += escposRow(sec.footerLine.split(':')[0].slice(0, width - 1),
+      sec.footerLine.includes(':') ? sec.footerLine.split(':').slice(1).join(':').trim() : '', width);
   }
   out += '-'.repeat(width) + '\n';
   if (b('receipt_show_address') === false) { /* noop */ }

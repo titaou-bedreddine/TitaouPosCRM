@@ -22,3 +22,13 @@ export function hasPermission(user: User | null, permissionCode: string): boolea
   if (user.role_name === 'Administrator' || user.role_name === 'Owner' || user.role_id === 1 || user.role_id === 4) return true;
   return user.permissions.includes(permissionCode);
 }
+
+/** Price management (sale/purchase/packaging prices) is reserved to the
+ * business owner + administrator — role_id 1|4 (role-NAME strings are
+ * unreliable on fresh DBs where role 4 was historically 'Inventory Clerk';
+ * the id checks are the ones that actually work). */
+export function canManagePricing(user: User | null): boolean {
+  if (!user) return false;
+  return user.role_id === 1 || user.role_id === 4
+    || user.role_name === 'Administrator' || user.role_name === 'Owner';
+}

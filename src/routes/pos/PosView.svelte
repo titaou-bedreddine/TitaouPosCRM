@@ -6,7 +6,7 @@
   import { localTodayISO } from '../../lib/utils/date';
   import type { Category, CartItem, Product, Supplier, Unit } from '../../lib/types';
   import { updateItemQuantity } from '../../lib/stores/cart';
-import { cartItems, cartGrandTotal, cartSubtotal, globalDiscountAmount, globalDiscountMode, globalDiscountValue, globalDiscountPercent, isRefundMode, addToCart, clearCart, cartItemOrder, qtyEditTarget, itemKey, stopQtyEdit, posMode, originSaleId, restoreActiveCart, holdCurrentSale, allowNegativeStock, saleTotalRoundingStep, recordSoldQuantities, mergeCartDuplicates, unloadingFeesTotal, setLineUnloadingFee, applySaleLevelFee, packagingPromptModal, setPackagingPromptResolver, setLineUnit } from '../../lib/stores/cart';
+import { cartItems, cartGrandTotal, cartSubtotal, globalDiscountAmount, globalDiscountMode, globalDiscountValue, globalDiscountPercent, isRefundMode, addToCart, clearCart, cartItemOrder, qtyEditTarget, itemKey, stopQtyEdit, posMode, originSaleId, restoreActiveCart, holdCurrentSale, allowNegativeStock, saleTotalRoundingStep, recordSoldQuantities, mergeCartDuplicates, unloadingFeesTotal, setLineUnloadingFee, applySaleLevelFee, packagingPromptModal, setPackagingPromptResolver, setBasePriceResolver, packPricingMode, setLineUnit } from '../../lib/stores/cart';
   import UnloadingFeeModal from '../../lib/components/UnloadingFeeModal.svelte';
   import ProductPresentationModal from '../../lib/components/ProductPresentationModal.svelte';
   import { currentUser } from '../../lib/stores/auth';
@@ -1008,6 +1008,20 @@ import { cartItems, cartGrandTotal, cartSubtotal, globalDiscountAmount, globalDi
         autofocusTimerSeconds = parseInt(s['pos_autofocus_timer_seconds'] || '10', 10) || 10;
       }
       $allowNegativeStock = s['allow_negative_stock'] === 'true';
+      // Org pack-pricing rule (migration 0061): local cache first, then the
+      // cloud value wins when reachable (set from either app).
+      $packPricingMode = s['pack_pricing_mode'] === 'unit' ? 'unit' : 'pack';
+      try {
+        const flags = await invoke<{ pricing_mode?: string; itinerary_enabled?: boolean }>('cloud_get_org_flags');
+        if (flags?.pricing_mode === 'unit' || flags?.pricing_mode === 'pack') {
+          if (flags.pricing_mode !== s['pack_pricing_mode']) {
+            await invoke('set_setting', { key: 'pack_pricing_mode', value: flags.pricing_mode });
+          }
+          $packPricingMode = flags.pricing_mode;
+        }
+      } catch {
+        // Offline / cloud not configured — the local value stands.
+      }
       // Checkout total rounding: OFF (default) / nearest 50 / nearest 100 DZD.
       $saleTotalRoundingStep = s['sale_price_rounding'] === '50' ? 50 : s['sale_price_rounding'] === '100' ? 100 : 0;
     } catch (e) {
@@ -1054,18 +1068,29 @@ import { cartItems, cartGrandTotal, cartSubtotal, globalDiscountAmount, globalDi
     window.addEventListener('keydown', handleGlobalKeyDown);
     window.addEventListener('mousedown', handlePageMouseDown);
 
-    // Packaging auto-detection resolver (owner rule): the cart asks PosView
-    // for a product's packagings before popping the unit-vs-package price.
+    // Packaging auto-pricing resolver (org pack rule, migration 0061): the
+    // cart asks PosView for a product's packagings AND its plain unit price
+    // before repricing a base line whose quantity covers a full pack.
     setPackagingPromptResolver((productId) => {
       const cached = packagingsCache.get(productId);
       if (!cached) return [];
       return cached
         .filter((r) => Number(r.units_per_package ?? 1) > 1)
-        .map((r) => ({
-          name: r.name as string,
-          unitsPerPackage: Number(r.units_per_package ?? 1),
-          packPrice: Number(r.sale_price ?? r.sale_price_per_unit ?? 0),
-        }));
+        .map((r) => {
+          const upp = Number(r.units_per_package ?? 1);
+          const perUnit = Number(r.sale_price_per_unit ?? 0)
+            || Math.round(Number(r.sale_price ?? 0) / upp);
+          return {
+            name: r.name as string,
+            unitsPerPackage: upp,
+            packPrice: Number(r.sale_price ?? r.sale_price_per_unit ?? 0),
+            perUnitPrice: perUnit,
+          };
+        });
+    });
+    setBasePriceResolver((productId) => {
+      const p = products.find((x) => x.id === productId);
+      return p ? Number(p.sale_price ?? 0) : 0;
     });
   });
 

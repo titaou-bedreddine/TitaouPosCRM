@@ -984,9 +984,9 @@ mod save_product_tests {
             name_en: "Water 0.33L".into(),
             category_id: None,
             unit_id: None,
-            purchase_price: 3000,
-            sale_price: 5000,
-            min_sale_price: 4500,
+            purchase_price: 3000.0,
+            sale_price: 5000.0,
+            min_sale_price: 4500.0,
             tax_rate: 19,
             current_stock: 0.0,
             min_stock: 5.0,
@@ -1090,13 +1090,13 @@ mod save_product_tests {
     fn d_packaging_price_stored_per_base_unit_total_derived() {
         let db = fresh_db("d");
         let mut input = base_input("PROD-D");
-        input.purchase_price = 180;
-        input.sale_price = 200;
+        input.purchase_price = 180.0;
+        input.sale_price = 200.0;
         input.packagings = Some(vec![PackagingInput {
             name: "Palette PL112".into(),
             units_per_package: 112,
-            sale_price: 0,
-            sale_price_per_unit: 190,
+            sale_price: 0.0,
+            sale_price_per_unit: 190.0,
             purchase_price: 0,
             packaging_type_id: Some(4), // Palette seed
             unloading_fee: 50,
@@ -1121,8 +1121,8 @@ mod save_product_tests {
         input.packagings = Some(vec![PackagingInput {
             name: "Carton".into(),
             units_per_package: 12,
-            sale_price: 0,
-            sale_price_per_unit: 3050,
+            sale_price: 0.0,
+            sale_price_per_unit: 3050.0,
             purchase_price: 0,
             unloading_fee: 0,
             packaging_type_id: Some(3),
@@ -1141,8 +1141,8 @@ mod save_product_tests {
         input.packagings = Some(vec![PackagingInput {
             name: "Sac".into(),
             units_per_package: 50,
-            sale_price: 0,
-            sale_price_per_unit: 0,
+            sale_price: 0.0,
+            sale_price_per_unit: 0.0,
             purchase_price: 0,
             unloading_fee: 0,
             packaging_type_id: Some(5),
@@ -1166,8 +1166,8 @@ mod save_product_tests {
         input.packagings = Some(vec![PackagingInput {
             name: "Fardeau".into(),
             units_per_package: 6,
-            sale_price: 0,
-            sale_price_per_unit: 2900, // below 3000 purchase cost
+            sale_price: 0.0,
+            sale_price_per_unit: 2900.0, // below 3000 purchase cost
             purchase_price: 0,
             packaging_type_id: Some(2),
             unloading_fee: 0,
@@ -1185,10 +1185,10 @@ mod save_product_tests {
     #[test]
     fn g_duplicate_packaging_type_rejected() {
         let db = fresh_db("g");
-        let mk = |name: &str, per_unit: i64| PackagingInput {
+        let mk = |name: &str, per_unit: f64| PackagingInput {
             name: name.into(),
             units_per_package: 12,
-            sale_price: 0,
+            sale_price: 0.0,
             sale_price_per_unit: per_unit,
             purchase_price: 0,
             unloading_fee: 0,
@@ -1196,7 +1196,7 @@ mod save_product_tests {
             is_default: false,
         };
         let mut input = base_input("PROD-G");
-        input.packagings = Some(vec![mk("Carton", 195), mk("Carton bis", 190)]);
+        input.packagings = Some(vec![mk("Carton", 195.0), mk("Carton bis", 190.0)]);
         assert!(save_product(&db, input, None, Some(1)).is_err(), "duplicate type pricing must be rejected");
     }
 

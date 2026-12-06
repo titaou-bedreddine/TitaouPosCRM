@@ -406,7 +406,16 @@
   // End-of-session Z-report, printed right after a successful close.
   async function printSessionReport(snap: CashSession, counted: number) {
     try {
-      const res = await printService.printSessionReport(snap, counted, closeNotes);
+      // Owner request: the Z shows ALL the details — movement breakdown,
+      // versements, top customer dues, truck-settlement deposits. Best-effort:
+      // an unavailable detail block never blocks the classic summary.
+      let details: any = undefined;
+      try {
+        details = await invoke<any>('session_report_data', { sessionId: snap.id });
+      } catch (e) {
+        console.warn('Z-report details unavailable:', e);
+      }
+      const res = await printService.printSessionReport(snap, counted, closeNotes, details);
       if (!res.ok && res.mode !== 'disabled') {
         console.warn('Session report print failed:', res.message);
       }

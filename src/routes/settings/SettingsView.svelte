@@ -120,6 +120,7 @@
     recap_interval_minutes: '60',
     app_license_status: 'activated',
     allow_negative_stock: 'false',
+    pack_pricing_mode: 'pack',
     hide_name_ar: 'false',
     pos_autofocus_search: 'true',
     pos_autofocus_timer_seconds: '10',
@@ -773,6 +774,15 @@
         ),
       }).catch((e) => console.warn('Auto-save settings failed:', e));
     }, 400);
+  }
+
+  // Org pack-pricing rule (migration 0061) is SHARED with the mobile app:
+  // local cache + best-effort write to organizations.pricing_mode so both
+  // apps price the same way.
+  function pushOrgPricingMode() {
+    const mode = settings.pack_pricing_mode === 'unit' ? 'unit' : 'pack';
+    invoke('cloud_set_org_flags', { pricingMode: mode, itineraryEnabled: null })
+      .catch((e) => console.warn('Org flag sync failed (offline?):', e));
   }
 
   async function saveAllSettings() {
@@ -2913,6 +2923,18 @@
                 <p class="text-[10px] text-pos-muted font-normal">Permit cashiers to complete sales even when stock is zero or depleted</p>
               </div>
               <input type="checkbox" bind:checked={settings.allow_negative_stock} class="rounded text-sky-600 w-4 h-4 cursor-pointer" />
+            </label>
+
+            <!-- Org pack-pricing rule (migration 0061): shared with the
+                 mobile app via organizations.pricing_mode. ON = a base line
+                 reaching a full pack bills ALL its units at the pack
+                 per-unit price (16 × 115). OFF = always the unit price. -->
+            <label class="flex items-center justify-between text-xs font-bold text-pos-text cursor-pointer p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-pos-border">
+              <div>
+                <span>{t('pos_pack_pricing_title')}</span>
+                <p class="text-[10px] text-pos-muted font-normal">{t('pos_pack_pricing_hint')}</p>
+              </div>
+              <input type="checkbox" checked={settings.pack_pricing_mode !== 'unit'} on:change={(e) => { settings.pack_pricing_mode = e.currentTarget.checked ? 'pack' : 'unit'; autoSaveSettings(); pushOrgPricingMode(); }} class="rounded text-sky-600 w-4 h-4 cursor-pointer" />
             </label>
 
             <label class="flex items-center justify-between text-xs font-bold text-pos-text cursor-pointer p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-pos-border">

@@ -154,6 +154,27 @@ pub fn get_dashboard_stats(db: State<'_, DbState>, start_date: Option<String>, e
     dashboard_service::get_stats(&db, start_date, end_date)
 }
 
+/// Per-family (category) sales over a period — the "Ventes par famille"
+/// report (water products vs soda products…). Refund lines excluded.
+#[tauri::command]
+pub fn get_family_sales(db: State<'_, DbState>, start_date: Option<String>, end_date: Option<String>) -> Result<serde_json::Value, String> {
+    dashboard_service::family_sales(&db, start_date, end_date)
+}
+
+/// Per-family stock: quantity + cost value + retail value, warehouse only.
+#[tauri::command]
+pub fn get_family_stock(db: State<'_, DbState>) -> Result<serde_json::Value, String> {
+    dashboard_service::family_stock(&db)
+}
+
+/// ONE period analytics bundle for the "Print report" button: period KPIs
+/// (reuse of get_stats internals), family sales + stock, top dues,
+/// versements, expenses by category, and cloud truck-trip totals.
+#[tauri::command]
+pub fn get_analytics_report(db: State<'_, DbState>, start_date: Option<String>, end_date: Option<String>) -> Result<serde_json::Value, String> {
+    dashboard_service::analytics_report(&db, start_date, end_date)
+}
+
 // Cash
 #[tauri::command]
 pub fn get_active_cash_session(db: State<'_, DbState>, _user_id: i64) -> Result<Option<CashSession>, String> {
@@ -196,6 +217,15 @@ pub fn close_cash_session(
 #[tauri::command]
 pub fn list_cash_movements(db: State<'_, DbState>, session_id: i64) -> Result<Vec<CashMovement>, String> {
     cash_service::list_movements(&db, session_id)
+}
+
+/// Z-report detail blocks (owner: "the Z must show the real given amount,
+/// the expenses and the dues, ALL the details"). Movement breakdown by
+/// type, versements booked in the session, top customer dues, and
+/// truck-settlement deposits — one JSON for printService.printSessionReport.
+#[tauri::command]
+pub fn session_report_data(db: State<'_, DbState>, session_id: i64) -> Result<serde_json::Value, String> {
+    cash_service::session_report_data(&db, session_id)
 }
 
 #[tauri::command]

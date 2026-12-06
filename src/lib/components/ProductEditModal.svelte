@@ -4,13 +4,13 @@
   import { normalizeBarcode } from '../utils/barcode';
   import WebcamCapture from './WebcamCapture.svelte';
   import { t, currentLocale } from '../i18n';
-  import { currentUser } from '../stores/auth';
+  import { currentUser, canManagePricing } from '../stores/auth';
   import type { Category, Product, ProductInput, Unit } from '../types';
   import PrintLabelModal from './PrintLabelModal.svelte';
   import {
     X, Check, Plus, Trash2, Edit2, Tag, Upload, Calendar,
     DollarSign, Package, History, Layers, AlertTriangle, Scale, RefreshCw, Send,
-    Copy, Percent, Sparkles, FolderPlus, QrCode, Printer, Banknote
+    Copy, Percent, Sparkles, FolderPlus, QrCode, Printer, Banknote, Lock
   } from 'lucide-svelte';
 
   export let isOpen = false;
@@ -236,6 +236,7 @@
     await loadPackagingTypes();
     if (!product) {
       buildRowsFromTypes([]);
+      packagingSnapshot = '';
       return;
     }
     let saved: any[] = [];
@@ -245,6 +246,15 @@
       saved = [];
     }
     buildRowsFromTypes(saved);
+    // Price-lock snapshot: what the product's rows looked like at open time.
+    packagingSnapshot = JSON.stringify(
+      saved.map((s) => ({
+        t: s.packaging_type_id ?? s.name,
+        pu: Number(s.sale_price_per_unit ?? 0),
+        pp: Number(s.purchase_price ?? 0),
+        uf: Number(s.unloading_fee ?? 0),
+      })).sort((a, b) => String(a.t).localeCompare(String(b.t)))
+    );
   }
 
   // Pricing rows travel INSIDE save_product (atomic — pricing spec §23):
@@ -262,6 +272,27 @@
         unloading_fee: Math.max(0, Math.round(Number(r.unloadingFee) || 0)),
         is_default: r.isDefault,
       }));
+  }
+
+  /// Price-lock snapshot (set in loadPackagings) — the packaging rows as
+  /// they were when the modal opened; '' for a fresh product.
+  let packagingSnapshot = '';
+
+  /// Did any packaging row's price differ from the loaded snapshot?
+  /// (Price-lock gate — a non-admin may keep unrelated edits.)
+  function packagingRowsChanged(): boolean {
+    if (!packagingSnapshot) return packagingInputs().length > 0;
+    const current = JSON.stringify(
+      packagingInputs()
+        .map((r) => ({
+          t: r.packaging_type_id ?? r.name,
+          pu: Number(r.sale_price_per_unit),
+          pp: Number(r.purchase_price),
+          uf: Number(r.unloading_fee),
+        }))
+        .sort((a, b) => String(a.t).localeCompare(String(b.t)))
+    );
+    return current !== packagingSnapshot;
   }
 
   // Client-side mirror of the server validation (§24) so mistakes surface
@@ -931,6 +962,23 @@
       return;
     }
 
+    // Owner rule: price changes are the OWNER/admin's alone (role_id 1|4).
+    // A cashier may still edit names, stock counts and notes — but ANY
+    // price change (base prices, or packaging rows on an existing product)
+    // — and creating a priced product — is rejected with a lock notice.
+    if (!canManagePricing($currentUser)) {
+      const base = product;
+      const pricesTouched = !base
+        || Number(salePrice) !== Number(base.sale_price ?? 0)
+        || Number(purchasePrice) !== Number(base.purchase_price ?? 0)
+        || Number(minSalePrice) !== Number(base.min_sale_price ?? 0)
+        || packagingRowsChanged();
+      if (pricesTouched) {
+        errorMsg = t('pos_price_edit_locked');
+        return;
+      }
+    }
+
     if (!purchasePrice || Number(purchasePrice) <= 0) {
       errorMsg = 'Purchase price is mandatory and must be > 0 / سعر الشراء إجباري وأكبر من الصفر';
       return;
@@ -1363,6 +1411,13 @@
                is PER BASE UNIT. Packaging rows add presentations: each
                stores a per-BASE-UNIT price + conversion; the package total
                is always CALCULATED (per unit × contains), never entered. -->
+          {#if !canManagePricing($currentUser)}
+            <!-- Price lock (owner rule): non-admins cannot change prices. -->
+            <div class="flex items-center gap-2 p-2.5 mb-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl">
+              <Lock class="w-4 h-4 text-amber-600 shrink-0" />
+              <span class="text-[11px] font-bold text-amber-700 dark:text-amber-300">{t('pos_price_edit_locked')}</span>
+            </div>
+          {/if}
           <!-- MONEY GROUP: purchase / margin / sale price -->
           <div class="p-3.5 bg-slate-50 dark:bg-slate-800/40 border border-pos-border rounded-2xl space-y-3">
             <div class="flex items-center gap-2">

@@ -10,16 +10,117 @@
   import { printHtmlSilently, entityQrDataUrl } from '../../lib/utils/printer';
   import { buildUnifiedReceipt } from '../../lib/printing/unifiedReceipt';
   import { printService } from '../../lib/services/printService';
+  import type { PrintableDocument } from '../../lib/printing/printableDocument';
+  import { pickReportFormat } from '../../lib/stores/reportFormat';
 
   let stats: DashboardStats | null = null;
   let fromDate = localTodayISO();
   let toDate = localTodayISO();
+  let error = '';
 
   // Live cross-PC: stats refresh when any terminal sells or edits anything.
   $: if ($invalidations.sales || $invalidations.expenses || $invalidations.products || $invalidations.sessions) {
     void loadStats();
   }
-  let selectedTab: 'financial' | 'debts' | 'inventory' | 'expenses' | 'versement' | 'caisse' | 'trucks' = 'financial';
+  let selectedTab: 'financial' | 'debts' | 'inventory' | 'expenses' | 'versement' | 'caisse' | 'trucks' | 'familles' = 'financial';
+  // FAMILLES tab: per-family (category) sales + stock — water vs soda etc.
+  let familySalesRows: any[] = [];
+  let familyStockRows: any[] = [];
+  let familiesLoading = false;
+
+  async function loadFamiliesTab() {
+    familiesLoading = true;
+    try {
+      [familySalesRows, familyStockRows] = await Promise.all([
+        invoke<any[]>('get_family_sales', { startDate: fromDate || null, endDate: toDate || null }).catch(() => []),
+        invoke<any[]>('get_family_stock').catch(() => []),
+      ]);
+    } finally {
+      familiesLoading = false;
+    }
+  }
+
+  /// Owner request: a print button on the analytics dashboard producing ALL
+  /// the period details (sales by family, stock, versements, expenses,
+  /// dues, trucks) in one A4/70mm report.
+  async function printAnalytics() {
+    try {
+      const rep = await invoke<any>('get_analytics_report', {
+        startDate: fromDate || null,
+        endDate: toDate || null,
+      });
+      const fmt = (v: number) => `${Number(v ?? 0).toLocaleString('fr-FR')} DZD`;
+      const kpi = rep.kpi ?? {};
+      const sections = [
+        {
+          title: t('dash_rep_summary'),
+          rows: [
+            { label: t('dash_metric_sales'), value: fmt(kpi.sales) },
+            { label: t('dash_metric_orders'), value: String(kpi.orders ?? 0) },
+            { label: t('dash_metric_returns'), value: fmt(kpi.returns) },
+            { label: t('dash_metric_net'), value: fmt(kpi.netRevenue) },
+            { label: t('dash_metric_basket'), value: fmt(kpi.averageBasket) },
+            { label: t('dash_metric_expenses'), value: fmt(kpi.expenses) },
+            { label: t('dash_low_stock'), value: String(kpi.lowStock ?? 0) },
+            { label: t('dash_out_stock'), value: String(kpi.outOfStock ?? 0) },
+          ],
+        },
+        {
+          title: t('dash_rep_family_sales'),
+          rows: (rep.familySales ?? []).map((r: any) => ({
+            label: r.family, value: fmt(r.sales), notes: `${r.orders ?? 0} · ${r.units ?? 0}` })),
+          footerLine: `${t('total')}: ${fmt((rep.familySales ?? []).reduce((s: number, r: any) => s + Number(r.sales ?? 0), 0))}`,
+        },
+        {
+          title: t('dash_rep_family_stock'),
+          rows: (rep.familyStock ?? []).map((r: any) => ({
+            label: r.family, value: `${Number(r.qty ?? 0)} u · ${fmt(r.cost_value)}`, notes: `${t('dash_rep_retail')}: ${fmt(r.retail_value)}` })),
+        },
+        {
+          title: t('dash_rep_versements'),
+          rows: [{ label: t('dash_rep_v_count'), value: String(rep.versements?.count ?? 0) },
+                 { label: t('dash_rep_v_total'), value: fmt(rep.versements?.total) }],
+        },
+        {
+          title: t('dash_rep_expenses'),
+          rows: (rep.expensesByCategory ?? []).map((r: any) => ({ label: r.label, value: fmt(r.amount) })),
+          footerLine: `${t('total')}: ${fmt((rep.expensesByCategory ?? []).reduce((s: number, r: any) => s + Number(r.amount ?? 0), 0))}`,
+        },
+        {
+          title: t('dash_rep_dues'),
+          rows: (rep.topDues ?? []).map((r: any) => ({ label: r.name, value: fmt(r.balance) })),
+          footerLine: `${t('dash_rep_dues_top_total')}: ${fmt(rep.topDuesTotal)}`,
+        },
+        {
+          title: t('dash_rep_trucks'),
+          rows: (rep.truckTrips ?? []).map((r: any) => ({
+            label: r.out_truck_name ?? '—', value: fmt(r.out_sales_value),
+            notes: `${t('dash_rep_cash')}: ${fmt(r.out_cash_value)} · ${t('dash_rep_credit')}: ${fmt(r.out_outstanding)} · ${t('dash_rep_expenses')}: ${fmt(r.out_expenses)}` })),
+        },
+      ].filter((s) => s.rows.length > 0);
+
+      const doc: PrintableDocument = {
+        documentNumber: `ANALYTICS-${new Date().toISOString().slice(0, 10)}`,
+        documentType: 'analytics_report',
+        title: t('dash_rep_title'),
+        date: new Date().toISOString().slice(0, 10),
+        items: [],
+        subtotal: 0,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: kpi.sales ?? 0,
+        sections,
+        notes: `${fromDate || '…'} → ${toDate || '…'}`,
+        footerNote: t('dash_rep_footer'),
+      };
+      const format = await pickReportFormat(t('dash_rep_title'));
+      if (!format) return;
+      const result = await printService.printDocument(doc, { forceMode: format === 'a4' ? 'a4' : 'thermal' });
+      if (!result.ok && result.mode !== 'disabled') error = result.message;
+    } catch (e: any) {
+      error = typeof e === 'string' ? e : e?.message || String(e);
+    }
+  }
   // TRUCKS tab: per-truck analytics straight from the field (CRM trips).
   let truckRows: any[] = [];
   let truckNames = new Map<string, string>();
@@ -364,6 +465,12 @@
       <button on:click={loadStats} class="p-1.5 bg-sky-600 text-white rounded-lg hover:bg-sky-700 cursor-pointer">
         <RefreshCw class="w-4 h-4" />
       </button>
+      <!-- Owner request: print ALL the period analytics (families, stock,
+           versements, expenses, dues, trucks) -->
+      <button on:click={printAnalytics} title={t('dash_rep_title')}
+        class="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 text-xs font-black cursor-pointer">
+        <Printer class="w-4 h-4" />{t('dash_rep_print')}
+      </button>
     </div>
   </div>
 
@@ -485,6 +592,10 @@
         on:click={() => { selectedTab = 'trucks'; loadTrucksTab(); }}
         class="px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer {selectedTab === 'trucks' ? 'bg-sky-600 text-white shadow-xs' : 'bg-pos-card border border-pos-border text-pos-muted'}"
       > Trucks / الشاحنات</button>
+      <button
+        on:click={() => { selectedTab = 'familles'; loadFamiliesTab(); }}
+        class="px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer {selectedTab === 'familles' ? 'bg-sky-600 text-white shadow-xs' : 'bg-pos-card border border-pos-border text-pos-muted'}"
+      >{t('dash_tab_families')}</button>
     </div>
 
     {#if selectedTab === 'financial' && stats}
@@ -1041,6 +1152,66 @@
             </tr>
           </tfoot>
         </table>
+      </div>
+    {/if}
+  {:else if selectedTab === 'familles'}
+    <!-- FAMILLES: per-family sales + stock (water vs soda reports) -->
+    {#if familiesLoading}
+      <div class="p-8 text-center text-pos-muted text-sm">…</div>
+    {:else}
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="bg-pos-card border border-pos-border rounded-2xl shadow-xs overflow-hidden">
+          <h3 class="p-3 font-black text-sm text-pos-text border-b border-pos-border bg-slate-50 dark:bg-slate-800/60">{t('dash_rep_family_sales')}</h3>
+          <table class="w-full text-xs border-collapse">
+            <thead class="text-pos-muted font-black uppercase border-b border-pos-border">
+              <tr>
+                <th class="p-3 text-start">{t('dash_family')}</th>
+                <th class="p-3 text-center">{t('dash_orders')}</th>
+                <th class="p-3 text-end">{t('dash_sales')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each familySalesRows as r (r.family)}
+                <tr class="border-t border-pos-border hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  <td class="p-3 font-black text-pos-text">{r.family}</td>
+                  <td class="p-3 text-center font-mono">{r.orders}</td>
+                  <td class="p-3 text-end font-mono font-black text-sky-600">{Number(r.sales).toLocaleString()} DZD</td>
+                </tr>
+              {/each}
+            </tbody>
+            <tfoot class="bg-slate-50 dark:bg-slate-800/60 font-black">
+              <tr class="border-t-2 border-pos-border">
+                <td class="p-3" colspan="2">TOTAL</td>
+                <td class="p-3 text-end font-mono text-sky-600">{familySalesRows.reduce((s, r) => s + Number(r.sales ?? 0), 0).toLocaleString()} DZD</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div class="bg-pos-card border border-pos-border rounded-2xl shadow-xs overflow-hidden">
+          <h3 class="p-3 font-black text-sm text-pos-text border-b border-pos-border bg-slate-50 dark:bg-slate-800/60">{t('dash_rep_family_stock')}</h3>
+          <table class="w-full text-xs border-collapse">
+            <thead class="text-pos-muted font-black uppercase border-b border-pos-border">
+              <tr>
+                <th class="p-3 text-start">{t('dash_family')}</th>
+                <th class="p-3 text-center">{t('dash_products')}</th>
+                <th class="p-3 text-end">{t('dash_qty')}</th>
+                <th class="p-3 text-end">{t('dash_cost_value')}</th>
+                <th class="p-3 text-end">{t('dash_retail_value')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each familyStockRows as r (r.family)}
+                <tr class="border-t border-pos-border hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  <td class="p-3 font-black text-pos-text">{r.family}</td>
+                  <td class="p-3 text-center font-mono">{r.products}</td>
+                  <td class="p-3 text-end font-mono">{Number(r.qty ?? 0).toLocaleString()}</td>
+                  <td class="p-3 text-end font-mono text-slate-500">{Number(r.cost_value ?? 0).toLocaleString()} DZD</td>
+                  <td class="p-3 text-end font-mono font-black text-emerald-600">{Number(r.retail_value ?? 0).toLocaleString()} DZD</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       </div>
     {/if}
 {/if}}

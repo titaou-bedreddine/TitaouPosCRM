@@ -39,6 +39,52 @@
   let tmLayer: any = null;
   let tmError = '';
 
+  // Weekly truck itinerary (migration 0061): today's truck-bound routes
+  // drawn as green start→finish polylines, one per truck, numbered stops.
+  let itinLayer: any = null;
+  let showItinerary = false;
+  let itinStopCount = 0;
+  let itinLoading = false;
+
+  async function toggleItinerary() {
+    showItinerary = !showItinerary;
+    if (!showItinerary) {
+      if (itinLayer) { itinLayer.remove(); itinLayer = null; }
+      itinStopCount = 0;
+      return;
+    }
+    if (!L || !map) return;
+    itinLoading = true;
+    try {
+      const days = await invoke<any[]>('cloud_today_itineraries').catch(() => []);
+      if (itinLayer) { itinLayer.remove(); }
+      itinLayer = L.layerGroup().addTo(map);
+      itinStopCount = 0;
+      for (const day of days ?? []) {
+        const truckName = day?.route?.trucks?.name ?? '';
+        const pts: [number, number][] = [];
+        for (const st of day?.stops ?? []) {
+          const c = st?.clients;
+          const lat = Number(c?.latitude ?? 0);
+          const lng = Number(c?.longitude ?? 0);
+          if (!lat || !lng) continue;
+          pts.push([lat, lng]);
+          itinStopCount++;
+          L.circleMarker([lat, lng], {
+            radius: 6, color: '#059669', weight: 2, fillOpacity: 0.9,
+          }).bindTooltip(`${truckName} · ${c?.name ?? ''}`).addTo(itinLayer);
+        }
+        if (pts.length >= 2) {
+          L.polyline(pts, { color: '#059669', weight: 4, opacity: 0.85 })
+            .bindTooltip(`${truckName} — ${pts.length} stops`)
+            .addTo(itinLayer);
+        }
+      }
+    } finally {
+      itinLoading = false;
+    }
+  }
+
   function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
     const R = 6371000;
     const dLat = ((lat2 - lat1) * Math.PI) / 180;
@@ -375,6 +421,7 @@
   onDestroy(() => {
     if (refreshTimer) clearInterval(refreshTimer);
     if (tmLayer) tmLayer.remove();
+    if (itinLayer) itinLayer.remove();
     if (map) { map.remove(); map = null; }
   });
 </script>
@@ -399,6 +446,12 @@
         class="flex items-center gap-1.5 px-3 py-2 text-[11px] font-black rounded-xl cursor-pointer transition
         {showTrucksPanel ? 'bg-emerald-600 text-white' : 'bg-pos-card text-pos-muted hover:text-pos-text border border-pos-border'}">
         <TruckIcon class="w-3.5 h-3.5" />Trucks ({(trucks ?? []).length})
+      </button>
+      <!-- Weekly itinerary of the day (migration 0061): green routes -->
+      <button type="button" on:click={toggleItinerary} disabled={itinLoading}
+        class="flex items-center gap-1.5 px-3 py-2 text-[11px] font-black rounded-xl cursor-pointer transition
+        {showItinerary ? 'bg-emerald-700 text-white' : 'bg-pos-card text-pos-muted hover:text-pos-text border border-pos-border'}">
+        <RouteIcon class="w-3.5 h-3.5" />{t('itin_today')}{showItinerary && itinStopCount > 0 ? ` (${itinStopCount})` : ''}
       </button>
       <button type="button" on:click={loadData} disabled={loading}
         class="p-2 text-pos-muted hover:text-sky-600 border border-pos-border rounded-xl cursor-pointer" title="Refresh">

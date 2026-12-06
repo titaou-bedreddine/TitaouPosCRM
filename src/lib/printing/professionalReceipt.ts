@@ -21,6 +21,14 @@ export interface ProReceiptItem {
   isRefund?: boolean;
 }
 
+/** Detail block (versements / dépenses / créances / report rows) on
+ * recaps and reports — label left, value right, optional dim note. */
+export interface ProSection {
+  title: string;
+  rows: { label: string; value: string; notes?: string }[];
+  footerLine?: string;
+}
+
 export interface ProReceiptOptions {
   shopName: string;
   shopTagline?: string;
@@ -44,6 +52,8 @@ export interface ProReceiptOptions {
   subtotal: number;
   discount: number;
   grandTotal: number;
+  /** Detail blocks (versements / dépenses / créances) on recaps + reports. */
+  sections?: ProSection[];
   /** Déchargement fee booked against this sale — informational: the
    * customer owes grandTotal; the fee reduces the drawer cash. */
   loadingFee?: number;
@@ -326,6 +336,23 @@ export function buildProfessionalReceiptHtml(o: ProReceiptOptions): string {
       ? `<div style="border:0.3mm dashed #000;padding:0.8mm;text-align:center;font-weight:700;font-size:2.3mm;margin-top:1.5mm;">${esc(t.verseNote)}</div>`
       : '';
 
+  // ---- Detail sections (versements / dépenses / créances / reports) ------
+  const sectionsHtml = (o.sections ?? [])
+    .filter((sec) => sec.rows.length > 0 || sec.footerLine)
+    .map((sec) => {
+      const rows = sec.rows
+        .map((r) =>
+          `<div class="tr"><span class="lbl">${esc(r.label)}${r.notes ? ` <span style="font-weight:400;font-size:2.1mm;">(${esc(r.notes)})</span>` : ''}</span>` +
+          `<span class="val"><span dir="ltr">${esc(r.value)}</span></span></div>`)
+        .join('');
+      const foot = sec.footerLine
+        ? `<div class="tr big" style="margin-top:0.8mm;"><span class="lbl">${esc(sec.footerLine.split(':')[0])}</span>` +
+          `<span class="val"><span dir="ltr">${esc(sec.footerLine.includes(':') ? sec.footerLine.split(':').slice(1).join(':').trim() : '')}</span></span></div>`
+        : '';
+      return `<hr class="dash" /><div style="font-weight:900;font-size:2.7mm;letter-spacing:0.2mm;margin-bottom:0.8mm;">${esc(sec.title)}</div>${rows}${foot}`;
+    })
+    .join('');
+
   return `${style}
 <div class="tpRcp"${rtl ? ' dir="rtl"' : ''}>
   ${header}
@@ -334,6 +361,7 @@ export function buildProfessionalReceiptHtml(o: ProReceiptOptions): string {
   ${info}
   <hr class="dash" />
   ${table}
+  ${sectionsHtml}
   <hr class="dash" />
   ${totalsSection}
   ${verseNote}

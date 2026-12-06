@@ -6,7 +6,8 @@
   import { printService } from '../../lib/services/printService';
   import type { PrintableDocument, PrintableItem } from '../../lib/printing/printableDocument';
   import { pickReportFormat } from '../../lib/stores/reportFormat';
-  import { Route, Plus, RefreshCw, Trash2, X, Eye, Printer, Edit2, AlertTriangle } from 'lucide-svelte';
+  import ItineraryStepper from '../../lib/components/ItineraryStepper.svelte';
+  import { Route, Plus, RefreshCw, Trash2, X, Eye, Printer, Edit2, AlertTriangle, Truck, ArrowUp, ArrowDown } from 'lucide-svelte';
 
   let routes: any[] = [];
   let staff: any[] = [];
@@ -14,6 +15,169 @@
   let loading = true;
   let error = '';
   let msg = '';
+
+  // ── Weekly truck itinerary (migration 0061) ──────────────────────────
+  // Per-truck, per-weekday ordered client list, stored on the CRM cloud as
+  // a truck-bound route (weekday identity) — the mobile app reads the same
+  // rows, so an itinerary saved here shows on the app automatically.
+  let mode: 'routes' | 'itinerary' = 'routes';
+  let itineraryTrucks: any[] = [];
+  let itineraryTruckId = '';
+  let itineraryClients: any[] = [];
+  let itineraryWeekday = new Date().getDay(); // 0 = Sunday (Postgres dow)
+  let itineraryDayStops: any[] = [];
+  let itineraryEnabled = true;
+  let itineraryLoading = false;
+  let itineraryNewClientId = '';
+
+  function itinWeekdayLabel(d: number) {
+    return t(`day_${d}`);
+  }
+
+  async function loadItineraryMeta() {
+    try {
+      const [trucks, clients, flags] = await Promise.all([
+        invoke<any[]>('cloud_list_trucks').catch(() => []),
+        invoke<any[]>('cloud_list_clients').catch(() => []),
+        invoke<any>('cloud_get_org_flags').catch(() => ({})),
+      ]);
+      itineraryTrucks = trucks ?? [];
+      itineraryClients = clients ?? [];
+      itineraryEnabled = (flags as any)?.itinerary_enabled !== false;
+      if (!itineraryTruckId && itineraryTrucks.length > 0) {
+        itineraryTruckId = itineraryTrucks[0].id;
+      }
+    } catch (e: any) {
+      error = typeof e === 'string' ? e : e?.message || 'Failed';
+    }
+  }
+
+  async function loadItineraryDay() {
+    if (!itineraryTruckId) {
+      itineraryDayStops = [];
+      return;
+    }
+    itineraryLoading = true;
+    try {
+      const data = await invoke<any>('cloud_get_itinerary', {
+        truckId: itineraryTruckId,
+        weekday: itineraryWeekday,
+      });
+      itineraryDayStops = (data?.stops ?? []).map((st: any) => ({
+        stop_id: st.id,
+        client_id: st.clients?.id,
+        name: st.clients?.name ?? '—',
+        address: st.clients?.address ?? '',
+        balance: st.clients?.current_balance ?? 0,
+      }));
+    } catch (e: any) {
+      error = typeof e === 'string' ? e : e?.message || 'Failed';
+    } finally {
+      itineraryLoading = false;
+    }
+  }
+
+  function openItinerary() {
+    mode = 'itinerary';
+    loadItineraryMeta().then(loadItineraryDay);
+  }
+
+  function addItineraryClient() {
+    const id = itineraryNewClientId;
+    if (!id) return;
+    const c = itineraryClients.find((x) => x.id === id);
+    if (!c || itineraryDayStops.some((s) => s.client_id === id)) return;
+    itineraryDayStops = [
+      ...itineraryDayStops,
+      { client_id: c.id, name: c.name, address: c.address ?? '', balance: c.current_balance ?? 0 },
+    ];
+    itineraryNewClientId = '';
+  }
+
+  function moveItineraryStop(i: number, delta: number) {
+    const j = i + delta;
+    if (j < 0 || j >= itineraryDayStops.length) return;
+    const next = [...itineraryDayStops];
+    [next[i], next[j]] = [next[j], next[i]];
+    itineraryDayStops = next;
+  }
+
+  async function saveItinerary() {
+    if (!itineraryTruckId) return;
+    busy = true;
+    error = '';
+    try {
+      await invoke('cloud_save_itinerary', {
+        truckId: itineraryTruckId,
+        weekday: itineraryWeekday,
+        clientIds: itineraryDayStops.map((s) => s.client_id),
+      });
+      msg = t('itin_saved');
+      await loadItineraryDay();
+    } catch (e: any) {
+      error = typeof e === 'string' ? e : e?.message || 'Failed';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function clearItineraryDay() {
+    if (!itineraryTruckId) return;
+    busy = true;
+    try {
+      await invoke('cloud_delete_itinerary', {
+        truckId: itineraryTruckId,
+        weekday: itineraryWeekday,
+      });
+      itineraryDayStops = [];
+    } catch (e: any) {
+      error = typeof e === 'string' ? e : e?.message || 'Failed';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function toggleItineraryEnabled(checked: boolean) {
+    itineraryEnabled = checked;
+    try {
+      await invoke('cloud_set_org_flags', { pricingMode: null, itineraryEnabled: checked });
+    } catch (e) {
+      console.warn('Org flag sync failed (offline?):', e);
+    }
+  }
+
+  async function printItinerary() {
+    try {
+      const truck = itineraryTrucks.find((x) => x.id === itineraryTruckId);
+      const items: PrintableItem[] = itineraryDayStops.map((s, i) => ({
+        name: `#${i + 1} — ${s.name}`,
+        quantity: 1,
+        unitPrice: 0,
+        totalPrice: 0,
+        notes: s.address || undefined,
+      }));
+      const doc: PrintableDocument = {
+        id: `${itineraryTruckId}-${itineraryWeekday}`,
+        documentNumber: `ITIN-${String(truck?.name ?? 'truck').slice(0, 12)}-${itineraryWeekday}`,
+        documentType: 'stock_operation',
+        title: t('itin_sheet_title'),
+        date: new Date().toISOString().slice(0, 10),
+        party: truck ? { name: `${truck.name}${truck.plate ? ' · ' + truck.plate : ''}`, type: 'employee' } : undefined,
+        items,
+        subtotal: 0,
+        discountTotal: 0,
+        taxTotal: 0,
+        grandTotal: 0,
+        notes: `${t('day_' + itineraryWeekday)} — ${itineraryDayStops.length} ${t('routes_stops')}`,
+        footerNote: t('itin_title'),
+      };
+      const result = await printService.printDocument(doc);
+      if (!result.ok && result.mode !== 'disabled') error = result.message;
+    } catch (e: any) {
+      error = e?.message || String(e);
+    }
+  }
+  // ── end itinerary ────────────────────────────────────────────────────
 
   // New route form
   let showForm = false;
@@ -207,15 +371,29 @@
       <p class="text-xs text-pos-muted">Titaou One</p>
     </div>
     <div class="flex gap-2">
-      <button type="button" on:click={load} disabled={loading}
-        class="p-2 text-pos-muted hover:text-pos-text rounded-xl cursor-pointer">
-        <RefreshCw class="w-4 h-4 {loading ? 'animate-spin' : ''}" />
-      </button>
-      <button type="button" on:click={() => { showForm = true; picked = {}; sellerId = staff[0]?.id ?? ''; }}
-        class="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-black bg-sky-600 hover:bg-sky-700 text-white rounded-xl cursor-pointer">
-        <Plus class="w-3.5 h-3.5" />{t('routes_new')}
-      </button>
+      {#if mode === 'routes'}
+        <button type="button" on:click={load} disabled={loading}
+          class="p-2 text-pos-muted hover:text-pos-text rounded-xl cursor-pointer">
+          <RefreshCw class="w-4 h-4 {loading ? 'animate-spin' : ''}" />
+        </button>
+        <button type="button" on:click={() => { showForm = true; picked = {}; sellerId = staff[0]?.id ?? ''; }}
+          class="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-black bg-sky-600 hover:bg-sky-700 text-white rounded-xl cursor-pointer">
+          <Plus class="w-3.5 h-3.5" />{t('routes_new')}
+        </button>
+      {/if}
     </div>
+  </div>
+
+  <!-- Mode tabs: order routes vs weekly truck itinerary (migration 0061) -->
+  <div class="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-pos-border w-fit">
+    <button type="button" on:click={() => (mode = 'routes')}
+      class="px-3 py-1.5 rounded-lg text-[11px] font-black cursor-pointer {mode === 'routes' ? 'bg-sky-600 text-white shadow-xs' : 'text-pos-muted hover:text-pos-text'}">
+      {t('routes_title')}
+    </button>
+    <button type="button" on:click={openItinerary}
+      class="px-3 py-1.5 rounded-lg text-[11px] font-black cursor-pointer flex items-center gap-1 {mode === 'itinerary' ? 'bg-sky-600 text-white shadow-xs' : 'text-pos-muted hover:text-pos-text'}">
+      <Truck class="w-3.5 h-3.5" />{t('itin_title')}
+    </button>
   </div>
 
   {#if error}
@@ -225,41 +403,144 @@
     <p class="text-[11px] font-bold text-emerald-600">✅ {msg}</p>
   {/if}
 
-  {#if !loading && routes.length === 0 && !error}
-    <p class="text-center text-pos-muted text-sm py-12">🗺️ {t('routes_empty')}</p>
-  {/if}
+  {#if mode === 'itinerary'}
+    <!-- ── Weekly itinerary editor ── -->
+    <div class="space-y-4">
+      {#if itineraryTrucks.length === 0}
+        <p class="text-center text-pos-muted text-sm py-12">🚚 {t('itin_no_trucks')}</p>
+      {:else}
+        <div class="flex flex-wrap items-end gap-3">
+          <div class="min-w-[200px]">
+            <label class="block text-[10px] font-black text-pos-muted mb-1">{t('itin_truck')}</label>
+            <select bind:value={itineraryTruckId} on:change={loadItineraryDay}
+              class="w-full px-3 py-2 bg-slate-100 dark:bg-slate-800 border border-pos-border rounded-xl text-xs text-pos-text font-bold outline-none">
+              {#each itineraryTrucks as tr (tr.id)}
+                <option value={tr.id}>{tr.name}{tr.plate ? ` · ${tr.plate}` : ''}</option>
+              {/each}
+            </select>
+          </div>
+          <label class="flex items-center gap-2 text-[11px] font-bold text-pos-text cursor-pointer p-2 bg-white dark:bg-slate-900 rounded-xl border border-pos-border">
+            <input type="checkbox" checked={itineraryEnabled}
+              on:change={(e) => toggleItineraryEnabled(e.currentTarget.checked)}
+              class="rounded text-sky-600 w-4 h-4 cursor-pointer" />
+            {t('itin_enabled')}
+          </label>
+        </div>
 
-  {#if routes.length > 0}
-    <div class="grid gap-3 md:grid-cols-2">
-      {#each routes as r (r.id)}
-        <div class="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-pos-border space-y-1.5">
-          <div class="flex items-start justify-between">
-            <div>
-              <p class="text-sm font-black text-pos-text">{r.name || String(r.route_date).slice(0, 10)}</p>
-              <p class="text-[10px] text-pos-muted">{String(r.route_date).slice(0, 10)} · {r.status} · {t('routes_stops')}: {r.stop_count ?? 0}</p>
+        <!-- Weekday tabs (dow order 0=Sunday…6=Saturday, same as the app) -->
+        <div class="flex flex-wrap gap-1">
+          {#each [0, 1, 2, 3, 4, 5, 6] as d}
+            <button type="button" on:click={() => { itineraryWeekday = d; loadItineraryDay(); }}
+              class="px-2.5 py-1 text-[10px] font-black rounded-full cursor-pointer border {itineraryWeekday === d ? 'bg-sky-600 text-white border-sky-600' : 'bg-slate-100 dark:bg-slate-800 text-pos-muted border-pos-border'}">
+              {itinWeekdayLabel(d)}{d === new Date().getDay() ? ' •' : ''}
+            </button>
+          {/each}
+        </div>
+
+        {#if itineraryLoading}
+          <p class="text-[11px] text-pos-muted py-6 text-center">…</p>
+        {:else}
+          <!-- Dots overview: start → finish -->
+          <ItineraryStepper
+            title="{t('itin_title')} — {itinWeekdayLabel(itineraryWeekday)}"
+            stops={itineraryDayStops.map((s) => ({ name: s.name, sublabel: s.address || undefined }))} />
+
+          <!-- Ordered stop editor -->
+          <div class="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-pos-border space-y-2">
+            <div class="flex items-center gap-2">
+              <select bind:value={itineraryNewClientId}
+                class="flex-1 px-3 py-2 bg-slate-100 dark:bg-slate-800 border border-pos-border rounded-xl text-xs text-pos-text font-bold outline-none">
+                <option value="">{t('itin_add_client')}</option>
+                {#each itineraryClients.filter((c) => !itineraryDayStops.some((s) => s.client_id === c.id)) as c (c.id)}
+                  <option value={c.id}>{c.name}</option>
+                {/each}
+              </select>
+              <button type="button" on:click={addItineraryClient} disabled={!itineraryNewClientId}
+                class="px-3 py-2 text-[11px] font-black bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white rounded-xl cursor-pointer">
+                <Plus class="w-3.5 h-3.5" />
+              </button>
             </div>
-            <div class="flex gap-1">
-              <button type="button" class="p-1.5 text-sky-600 hover:bg-sky-50 rounded-lg cursor-pointer"
-                title="View" on:click={() => viewRoute(r.id)}>
-                <Eye class="w-3.5 h-3.5" />
+            {#if itineraryDayStops.length === 0}
+              <p class="text-[11px] text-pos-muted text-center py-4">{t('itin_empty')}</p>
+            {:else}
+              {#each itineraryDayStops as s, i}
+                <div class="flex items-center gap-2 p-2.5 bg-slate-50 dark:bg-slate-800 rounded-xl">
+                  <span class="w-6 h-6 rounded-full bg-sky-600 text-white flex items-center justify-center text-[10px] font-black shrink-0">{i + 1}</span>
+                  <div class="flex-1 min-w-0">
+                    <p class="text-xs font-bold text-pos-text truncate">{s.name}</p>
+                    {#if s.address}<p class="text-[10px] text-pos-muted truncate">{s.address}</p>{/if}
+                  </div>
+                  <button type="button" on:click={() => moveItineraryStop(i, -1)} disabled={i === 0}
+                    title={t('itin_move_up')} class="p-1 text-pos-muted hover:text-pos-text disabled:opacity-30 cursor-pointer rounded">
+                    <ArrowUp class="w-3.5 h-3.5" />
+                  </button>
+                  <button type="button" on:click={() => moveItineraryStop(i, 1)} disabled={i === itineraryDayStops.length - 1}
+                    title={t('itin_move_down')} class="p-1 text-pos-muted hover:text-pos-text disabled:opacity-30 cursor-pointer rounded">
+                    <ArrowDown class="w-3.5 h-3.5" />
+                  </button>
+                  <button type="button" on:click={() => (itineraryDayStops = itineraryDayStops.filter((_, k) => k !== i))}
+                    title={t('itin_remove')} class="p-1 text-rose-500 hover:text-rose-600 cursor-pointer rounded">
+                    <Trash2 class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              {/each}
+            {/if}
+            <div class="flex justify-end gap-2 pt-2">
+              <button type="button" on:click={clearItineraryDay} disabled={busy || itineraryDayStops.length === 0}
+                class="px-3 py-2 text-[11px] font-black text-rose-600 hover:bg-rose-50 disabled:opacity-40 rounded-xl cursor-pointer border border-rose-200 dark:border-rose-800">
+                {t('itin_clear')}
               </button>
-              <button type="button" class="p-1.5 text-pos-muted hover:text-pos-text rounded-lg cursor-pointer"
-                title="Print" on:click={() => printRoute(r.id)}>
-                <Printer class="w-3.5 h-3.5" />
+              <button type="button" on:click={printItinerary} disabled={itineraryDayStops.length === 0}
+                class="flex items-center gap-1.5 px-3 py-2 text-[11px] font-black text-pos-text bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-40 rounded-xl cursor-pointer border border-pos-border">
+                <Printer class="w-3.5 h-3.5" />{t('itin_print')}
               </button>
-              <button type="button" class="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg cursor-pointer"
-                title="Edit" on:click={() => editRoute(r.id)}>
-                <Edit2 class="w-3.5 h-3.5" />
-              </button>
-              <button type="button" class="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
-                title="Delete" on:click={() => askRemoveRoute(r.id)}>
-                <Trash2 class="w-3.5 h-3.5" />
+              <button type="button" on:click={saveItinerary} disabled={busy}
+                class="flex items-center gap-1.5 px-4 py-2 text-[11px] font-black bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white rounded-xl cursor-pointer">
+                {t('itin_save')}
               </button>
             </div>
           </div>
-        </div>
-      {/each}
+        {/if}
+      {/if}
     </div>
+  {:else}
+    <!-- ── Order routes (unchanged) ── -->
+    {#if !loading && routes.length === 0 && !error}
+      <p class="text-center text-pos-muted text-sm py-12">🗺️ {t('routes_empty')}</p>
+    {/if}
+
+    {#if routes.length > 0}
+      <div class="grid gap-3 md:grid-cols-2">
+        {#each routes as r (r.id)}
+          <div class="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-pos-border space-y-1.5">
+            <div class="flex items-start justify-between">
+              <div>
+                <p class="text-sm font-black text-pos-text">{r.name || String(r.route_date).slice(0, 10)}</p>
+                <p class="text-[10px] text-pos-muted">{String(r.route_date).slice(0, 10)} · {r.status} · {t('routes_stops')}: {r.stop_count ?? 0}</p>
+              </div>
+              <div class="flex gap-1">
+                <button type="button" class="p-1.5 text-sky-600 hover:bg-sky-50 rounded-lg cursor-pointer"
+                  title="View" on:click={() => viewRoute(r.id)}>
+                  <Eye class="w-3.5 h-3.5" />
+                </button>
+                <button type="button" class="p-1.5 text-pos-muted hover:text-pos-text rounded-lg cursor-pointer"
+                  title="Print" on:click={() => printRoute(r.id)}>
+                  <Printer class="w-3.5 h-3.5" />
+                </button>
+                <button type="button" class="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg cursor-pointer"
+                  title="Edit" on:click={() => editRoute(r.id)}>
+                  <Edit2 class="w-3.5 h-3.5" />
+                </button>
+                <button type="button" class="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                  title="Delete" on:click={() => askRemoveRoute(r.id)}>
+                  <Trash2 class="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   {/if}
 </div>
 

@@ -224,6 +224,25 @@ export function buildA4DocumentHtml(doc: PrintableDocument, settings: Record<str
       </table>
     `;
 
+    // Detail sections (versements / dépenses / créances / analytics blocks)
+    // — rendered between the items table and the totals, last page only.
+    const sectionsHtml = isLastPage && doc.sections && doc.sections.length > 0
+      ? doc.sections.map((sec) => `
+          <div class="report-section">
+            <div class="section-title">${escapeHtml(sec.title)}</div>
+            <table class="section-table">
+              <tbody>
+                ${sec.rows.map((r) => `
+                  <tr>
+                    <td class="section-label">${escapeHtml(r.label)}${r.notes ? ` <span class="section-notes">(${escapeHtml(r.notes)})</span>` : ''}</td>
+                    <td class="section-value">${escapeHtml(r.value)}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+            ${sec.footerLine ? `<div class="section-footer">${escapeHtml(sec.footerLine)}</div>` : ''}
+          </div>`).join('')
+      : '';
+
     // Bottom section: Totals & Payment (only on the last page)
     let bottomHtml = '';
     if (isLastPage) {
@@ -328,6 +347,7 @@ export function buildA4DocumentHtml(doc: PrintableDocument, settings: Record<str
         <div class="page-content">
           ${headerHtml}
           ${tableHtml}
+          ${sectionsHtml}
           ${bottomHtml}
         </div>
         ${footerHtml}
@@ -611,6 +631,44 @@ export function buildA4DocumentHtml(doc: PrintableDocument, settings: Record<str
       padding: 8px 12px;
       font-size: 10px;
       color: #475569;
+    }
+    /* Detail sections (versements / dépenses / créances / analytics) */
+    .report-section {
+      margin-top: 14px;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .report-section .section-title {
+      background: #eff6ff;
+      color: #1d4ed8;
+      font-weight: 900;
+      font-size: 11px;
+      letter-spacing: 0.4px;
+      padding: 6px 12px;
+      border-bottom: 1px solid #dbeafe;
+    }
+    .report-section .section-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10px;
+    }
+    .report-section .section-table td {
+      padding: 4px 12px;
+      border-top: 1px solid #f1f5f9;
+      color: #334155;
+    }
+    .report-section tr:first-child td { border-top: none; }
+    .report-section .section-label { width: 70%; }
+    .report-section .section-value { text-align: right; font-weight: 700; font-family: monospace; }
+    .report-section .section-notes { color: #94a3b8; font-size: 9px; }
+    .report-section .section-footer {
+      background: #f8fafc;
+      padding: 5px 12px;
+      font-size: 10px;
+      font-weight: 900;
+      color: #0f172a;
+      border-top: 1px solid #e2e8f0;
     }
     .totals-box {
       width: 260px;

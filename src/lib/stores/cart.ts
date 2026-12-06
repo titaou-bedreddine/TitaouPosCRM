@@ -12,6 +12,13 @@ export const lastAddedProductId = writable<number | null>(null);
 export const heldNotification = writable<string | null>(null);
 export const cartItemOrder = writable<'top' | 'bottom'>('bottom');
 export const allowNegativeStock = writable<boolean>(false);
+// Org pack-pricing rule (migration 0061, shared with the mobile app — the
+// switch lives in Settings → POS Rules and on organizations.pricing_mode):
+//   'pack' = a BASE-unit line whose quantity reaches at least one full
+//            packaging bills ALL its units at that packaging's per-unit
+//            price (16 × 115, not 11 × 120);
+//   'unit' = always the plain unit price.
+export const packPricingMode = writable<'pack' | 'unit'>('pack');
 // Every packaging definition (loaded once per session in PosView) — drives
 // the cart unit pickers and the stock decomposition displays.
 export const allPackagings = writable<PackagingDef[]>([]);
@@ -137,7 +144,7 @@ export function addToCart(
       const unitNet = Math.max(0, updated[existingIndex].unit_price - updated[existingIndex].discount_amount);
       updated[existingIndex].base_quantity = lineBaseQuantity(updated[existingIndex]);
       updated[existingIndex].total_price = Math.round(updated[existingIndex].quantity * unitNet);
-      return updated;
+      return applyAutoPackPricing(updated);
     } else {
       const newItem: CartItem = {
         uid: `line_${Date.now().toString(36)}_${uidCounter++}`,
@@ -168,9 +175,9 @@ export function addToCart(
       
       const order = get(cartItemOrder);
       if (order === 'top') {
-        return [newItem, ...items];
+        return applyAutoPackPricing([newItem, ...items]);
       } else {
-        return [...items, newItem];
+        return applyAutoPackPricing([...items, newItem]);
       }
     }
   });
@@ -237,47 +244,65 @@ export function updateItemQuantity(
     })
   );
 
-  // Packaging auto-detection (owner rule): a BASE line whose qty hits an
-  // exact packaging multiple pops the unit-vs-package price question. The
-  // line is ALREADY updated at base qty — accepting converts it to the
-  // packaging presentation; declining keeps base.
-  if (!saleUnit && !isRefund && newQty >= 1 && newQty % 1 === 0) {
-    const item = get(cartItems).find(
-      (i) => i.product_id === productId && i.is_refund === isRefund && i.sale_unit === saleUnit
-    );
-    const match = (packagingPromptResolver?.(productId) ?? []).find(
-      (pk) => pk.unitsPerPackage > 1 && newQty % pk.unitsPerPackage === 0
-    );
-    void 0;
-    if (item && match) {
-      packagingPromptModal.set({
-        productId,
-        isRefund,
-        saleUnit,
-        newQty,
-        packagingName: match.name,
-        unitsPerPackage: match.unitsPerPackage,
-        packCount: newQty / match.unitsPerPackage,
-        unitPrice: item.unit_price,
-        packPrice: match.packPrice,
-      });
-    }
+  // Packaging auto-detection (org pricing_mode, migration 0061): BASE
+  // lines are repriced from scratch after every quantity change — reaching
+  // a full packaging bills ALL units at the packaging per-unit price,
+  // dropping below it reverts to the plain unit price. No prompt.
+  if (!saleUnit && !isRefund) {
+    cartItems.update(applyAutoPackPricing);
   }
 }
 
-/// PosView registers its packaging cache here at mount so the detector can
-/// see each product's packagings (name / units-per-package / package price
-/// in DZD).
+/// PosView registers its packaging cache here at mount so the auto-pricing
+/// rule can see each product's packagings (name / units-per-package /
+/// package total / authoritative per-unit price, in DZD).
 export interface PromptPack {
   name: string;
   unitsPerPackage: number;
   packPrice: number;
+  perUnitPrice: number;
 }
 let packagingPromptResolver: ((productId: number) => PromptPack[]) | null = null;
 export function setPackagingPromptResolver(
   f: ((productId: number) => PromptPack[]) | null
 ) {
   packagingPromptResolver = f;
+}
+
+/// PosView registers the product catalog here at mount so the rule can fall
+/// back to the plain unit price when a quantity drops below a full pack.
+let basePriceResolver: ((productId: number) => number) | null = null;
+export function setBasePriceResolver(f: ((productId: number) => number) | null) {
+  basePriceResolver = f;
+}
+
+/** Org pack rule (migration 0061) applied to one line. BASE-unit sale
+ * lines only — packaging lines already bill packaging pricing, refunds keep
+ * their original price. From scratch: target = min(plain unit price, every
+ * packaging per-unit price whose size the quantity fully covers). So 16
+ * units of a 120 / pack-of-10-at-115 product = 16 × 115, and dropping back
+ * to 5 reverts to 120. */
+function resolveBaseLinePrice(item: CartItem): CartItem {
+  if (get(packPricingMode) !== 'pack') return item;
+  if (item.sale_unit || item.is_refund || !(item.quantity >= 1)) return item;
+  const base = basePriceResolver?.(item.product_id) ?? 0;
+  let target = base > 0 ? base : item.unit_price;
+  for (const pk of packagingPromptResolver?.(item.product_id) ?? []) {
+    if (pk.unitsPerPackage > 1 && item.quantity >= pk.unitsPerPackage
+        && pk.perUnitPrice > 0 && pk.perUnitPrice < target) {
+      target = pk.perUnitPrice;
+    }
+  }
+  if (target === item.unit_price) return item;
+  const unit: CartItem = { ...item, unit_price: target };
+  const unitNet = Math.max(0, unit.unit_price - unit.discount_amount);
+  unit.total_price = Math.round(unit.quantity * unitNet);
+  return unit;
+}
+
+/** Reprice every BASE line of the cart under the org pack rule. */
+export function applyAutoPackPricing(items: CartItem[]): CartItem[] {
+  return items.map(resolveBaseLinePrice);
 }
 
 export function applyItemDiscount(
@@ -359,8 +384,9 @@ export function setLineUnit(
   line.base_quantity = lineBaseQuantity(line);
   updated[idx] = line;
   // The switched line can now share product+unit+refund with another line —
-  // fold them or the keyed-each duplicate key blanks the cart list.
-  cartItems.set(mergeCartDuplicates(updated));
+  // fold them or the keyed-each duplicate key blanks the cart list. A line
+  // switched BACK to base units re-runs the org pack rule.
+  cartItems.set(applyAutoPackPricing(mergeCartDuplicates(updated)));
   return true;
 }
 

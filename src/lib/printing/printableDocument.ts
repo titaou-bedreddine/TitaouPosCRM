@@ -20,7 +20,18 @@ export type DocumentType =
   | 'customer_recap'
   | 'supplier_recap'
   | 'stock_operation'
-  | 'session_report';
+  | 'session_report'
+  | 'analytics_report';
+
+/** One titled block of detail rows (versements, dépenses, créances…),
+ * rendered after the main items and before the totals/notes. */
+export interface PrintableSection {
+  title: string;
+  /** `label — value` rows; notes render as a dim second line. */
+  rows: { label: string; value: string; notes?: string }[];
+  /** Optional bold summary line under the rows (e.g. a total). */
+  footerLine?: string;
+}
 
 export interface PrintableParty {
   id?: number | string;
@@ -78,6 +89,8 @@ export interface PrintableDocument {
    * customer owes grandTotal; the fee reduces the drawer, not the debt). */
   loadingFee?: number;
   payment?: PrintablePayment;
+  /** Detail blocks (VERSEMENTS / DÉPENSES / CRÉANCES on recaps + reports). */
+  sections?: PrintableSection[];
   notes?: string;
   footerNote?: string;
   copyLabel?: string;

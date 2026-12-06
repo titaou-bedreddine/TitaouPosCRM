@@ -802,12 +802,17 @@
   }
 
   // Print the closed trip's RECAP (thermal document): truck/seller/driver,
-  // per-product reconciliation and the cash settlement — the same figures as
-  // the immutable audit rows (spec §39/§43: trip recap print + POS access).
+  // per-product reconciliation, cash settlement AND the ALL-DETAIL blocks
+  // the owner asked for — versements (per payment), dépenses (per row),
+  // créances (per client due). Same figures as the immutable audit rows.
   async function printTripRecap() {
     if (!auditTrip || !auditData) return;
     const loadRow = loads.find((l) => l.id === auditTrip.out_load_id);
     const soldBy: Record<string, number> = {};
+    let versementRows: { label: string; value: string; notes?: string }[] = [];
+    let versementTotal = 0;
+    let dueRows: { label: string; value: string }[] = [];
+    let dueTotal = 0;
     try {
       const orders = await invoke<any[]>('cloud_trip_orders', { loadId: auditTrip.out_load_id }).catch(() => []);
       for (const o of orders ?? []) {
@@ -815,12 +820,57 @@
         for (const ln of o.items ?? []) {
           soldBy[ln.product_id] = (soldBy[ln.product_id] ?? 0) + Number(ln.base_quantity ?? ln.quantity ?? 0);
         }
+        // Real cash received on this trip, one line per payment (versements).
+        for (const pay of o.pays ?? []) {
+          const amountDa = Math.round(Number(pay.amount ?? 0) / 100);
+          versementTotal += amountDa;
+          versementRows.push({
+            label: o.client?.name ?? 'Client',
+            value: `${amountDa.toLocaleString('fr-FR')} DA`,
+            notes: `${pay.method ?? ''}${pay.created_at ? ' · ' + String(pay.created_at).slice(11, 16) : ''}`,
+          });
+        }
+        // Per-client dues (credit sales of this trip).
+        const due = Number(o.amount_due ?? 0);
+        if (due > 0) {
+          dueTotal += due;
+          dueRows.push({
+            label: o.client?.name ?? 'Client',
+            value: `${Math.round(due / 100).toLocaleString('fr-FR')} DA`,
+          });
+        }
       }
     } catch { /* recap degrades to expected/physical only */ }
     const st = auditData.settlement ?? {};
     const reconc: any[] = auditData.reconciliations ?? [];
     const exps: any[] = auditData.expenses ?? [];
     const expenseTotal = exps.reduce((s, e) => s + Number(e.amount ?? 0), 0);
+    const EXP_LABELS: Record<string, string> = {
+      loading_fee: 'Chargement', unloading_fee: 'Déchargement',
+      fuel: 'Carburant', driver_fee: 'Chauffeur', other: 'Divers',
+    };
+    const expenseRows = exps.map((e) => ({
+      label: EXP_LABELS[e.category as string] ?? (e.category ?? 'Divers'),
+      value: `${Math.round(Number(e.amount ?? 0) / 100).toLocaleString('fr-FR')} DA`,
+      notes: e.notes || undefined,
+    }));
+    const sections = [
+      ...(versementRows.length ? [{
+        title: 'VERSEMENTS (ENCAISSÉ RÉEL)',
+        rows: versementRows,
+        footerLine: `Total versé: ${versementTotal.toLocaleString('fr-FR')} DA`,
+      }] : []),
+      ...(expenseRows.length ? [{
+        title: 'DÉPENSES',
+        rows: expenseRows,
+        footerLine: `Total dépenses: ${Math.round(expenseTotal / 100).toLocaleString('fr-FR')} DA`,
+      }] : []),
+      ...(dueRows.length ? [{
+        title: 'CRÉANCES (VENTES À CREDIT)',
+        rows: dueRows,
+        footerLine: `Total créances: ${Math.round(dueTotal / 100).toLocaleString('fr-FR')} DA`,
+      }] : []),
+    ];
     // NET À PAYER = TOTAL VENTES (gross, owner decision) — out_sales_value is
     // CENTIMES; the print templates format raw DA.
     const salesDa = Math.round(Number(auditTrip.out_sales_value ?? 0) / 100);
@@ -842,6 +892,7 @@
         };
       }),
       subtotal: salesDa, discountTotal: 0, taxTotal: 0, grandTotal: salesDa,
+      sections,
       notes: [
         `Vendeur: ${auditTrip.out_seller_name || '—'}`,
         `Ventes: ${fmt(auditTrip.out_sales_value)} DA · Espèces: ${fmt(auditTrip.out_cash_value)} DA · Crédit: ${fmt(auditTrip.out_outstanding)} DA`,

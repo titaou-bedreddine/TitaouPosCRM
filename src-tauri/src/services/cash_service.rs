@@ -632,6 +632,129 @@ pub fn list_movements(db: &DbState, session_id: i64) -> Result<Vec<CashMovement>
     Ok(list)
 }
 
+/// Z-report detail blocks (owner request): movement breakdown by type,
+/// versements of the session, top customer dues, truck-settlement deposits.
+/// All amounts in whole DZD (the local money unit).
+pub fn session_report_data(
+    db: &DbState,
+    session_id: i64,
+) -> Result<serde_json::Value, String> {
+    let conn = db.conn.lock().unwrap();
+
+    // ── Movements grouped by type (in = positive, out = negative sum) ──
+    let mut movements = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT cm.type,
+                        COALESCE(SUM(CASE WHEN cm.amount >= 0 THEN cm.amount ELSE 0 END), 0),
+                        COALESCE(SUM(CASE WHEN cm.amount < 0 THEN -cm.amount ELSE 0 END), 0)
+                 FROM cash_movements cm
+                 WHERE cm.session_id = ?1
+                 GROUP BY cm.type
+                 ORDER BY 2 DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([session_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows.filter_map(|r| r.ok()) {
+            let (t, inflow, outflow) = r;
+            let label = match t.as_str() {
+                "opening_balance" => "Solde d’ouverture",
+                "cash_sale" => "Ventes comptant",
+                "cash_refund" => "Remboursements",
+                "cash_in" => "Entrées manuelles",
+                "cash_out" => "Sorties manuelles",
+                "expense_payment" => "Dépenses",
+                "salary_payment" => "Paiements salaires",
+                "customer_debt_payment" => "Règlements de créances clients",
+                "supplier_debt_payment" => "Paiements fournisseurs",
+                "closing_adjustment" => "Ajustement de clôture",
+                other => other,
+            };
+            if inflow > 0 {
+                movements.push(serde_json::json!({ "label": label, "amount": inflow }));
+            }
+            if outflow > 0 {
+                movements.push(serde_json::json!({
+                    "label": format!("{label} (sorties)"),
+                    "amount": -outflow,
+                }));
+            }
+        }
+    }
+
+    // ── Versements booked in the session (sales with payment_mode='versement')
+    let (v_count, v_total) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(s.paid_amount), 0)
+             FROM sales s
+             WHERE s.session_id = ?1 AND s.payment_mode = 'versement'
+               AND s.status <> 'cancelled'",
+            [session_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .unwrap_or((0, 0));
+
+    // ── Top customer dues (current balances — a snapshot, not per-session)
+    let mut top_dues = Vec::new();
+    let mut dues_total: i64 = 0;
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, balance FROM customers
+                 WHERE balance > 0 AND is_active = 1
+                 ORDER BY balance DESC LIMIT 5",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows.filter_map(|r| r.ok()) {
+            dues_total += r.1;
+            top_dues.push(serde_json::json!({ "name": r.0, "balance": r.1 }));
+        }
+    }
+
+    // ── Truck-settlement deposits recorded in this session
+    let mut truck_deposits = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT COALESCE(NULLIF(cm.reason, ''), cm.reference_id, 'Camion'), cm.amount
+                 FROM cash_movements cm
+                 WHERE cm.session_id = ?1 AND cm.reference_type = 'truck_settlement'
+                 ORDER BY cm.id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([session_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows.filter_map(|r| r.ok()) {
+            truck_deposits.push(serde_json::json!({ "label": r.0, "amount": r.1 }));
+        }
+    }
+
+    Ok(serde_json::json!({
+        "movements": movements,
+        "versements": { "count": v_count, "total": v_total },
+        "topDues": top_dues,
+        "topDuesTotal": dues_total,
+        "truckDeposits": truck_deposits,
+    }))
+}
+
 pub fn list_session_history(
     db: &DbState,
     from_date: Option<String>,

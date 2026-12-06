@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Product } from '../types';
   import { invoke } from '@tauri-apps/api/core';
-  import { currentUser } from '../stores/auth';
+  import { currentUser, canManagePricing } from '../stores/auth';
   import { X, Check, PackagePlus, Percent } from 'lucide-svelte';
 
   export let isOpen = false;
@@ -73,35 +73,40 @@
       errorMsg = 'Purchase price must be greater than 0 / سعر الشراء إجباري';
       return;
     }
-    // Persist the new costs on the product so stock value stays true.
-    try {
-      invoke('save_product', {
-        input: {
-          sku: product.sku || undefined,
-          name_ar: product.name_ar,
-          name_fr: product.name_fr || product.name_ar,
-          name_en: product.name_en || product.name_fr || product.name_ar,
-          category_id: product.category_id,
-          unit_id: product.unit_id,
-          purchase_price: purchasePrice,
-          sale_price: salePrice || product.sale_price,
-          min_sale_price: product.min_sale_price || 0,
-          tax_rate: product.tax_rate || 19,
-          current_stock: product.current_stock || 0,
-          min_stock: product.min_stock || 5,
-          image_path: product.image_path || undefined,
-          expiry_date: product.expiry_date || undefined,
-          is_scalable: false,
-          is_bundle: false,
-          barcodes: product.barcodes || [],
-        },
-        productId: product.id,
-        userId: $currentUser?.id,
-      }).catch(() => {
-        // Cost update is best-effort; the purchase line itself must proceed.
-      });
-    } catch {
-      // Never block the purchase flow on the side update.
+    // Persist the new costs on the product so stock value stays true —
+    // OWNER RULE: only the Owner/Administrator may change product prices.
+    // A cashier's purchase still proceeds (the line keeps the typed cost),
+    // but the product master prices are left untouched.
+    if (canManagePricing($currentUser)) {
+      try {
+        invoke('save_product', {
+          input: {
+            sku: product.sku || undefined,
+            name_ar: product.name_ar,
+            name_fr: product.name_fr || product.name_ar,
+            name_en: product.name_en || product.name_fr || product.name_ar,
+            category_id: product.category_id,
+            unit_id: product.unit_id,
+            purchase_price: purchasePrice,
+            sale_price: salePrice || product.sale_price,
+            min_sale_price: product.min_sale_price || 0,
+            tax_rate: product.tax_rate || 19,
+            current_stock: product.current_stock || 0,
+            min_stock: product.min_stock || 5,
+            image_path: product.image_path || undefined,
+            expiry_date: product.expiry_date || undefined,
+            is_scalable: false,
+            is_bundle: false,
+            barcodes: product.barcodes || [],
+          },
+          productId: product.id,
+          userId: $currentUser?.id,
+        }).catch(() => {
+          // Cost update is best-effort; the purchase line itself must proceed.
+        });
+      } catch {
+        // Never block the purchase flow on the side update.
+      }
     }
     onConfirm(purchasePrice, salePrice || product.sale_price, effectiveQty);
     onClose();

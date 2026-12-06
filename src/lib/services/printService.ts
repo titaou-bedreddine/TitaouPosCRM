@@ -17,7 +17,16 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import type { PrintableDocument, PrintableItem, PrintableParty, PrintablePayment } from '../printing/printableDocument';
+import type { PrintableDocument, PrintableItem, PrintableParty, PrintablePayment, PrintableSection } from '../printing/printableDocument';
+
+/** Optional detail blocks for the Z-report (session_report_data command). */
+export interface SessionReportDetails {
+  movements: { label: string; amount: number }[];
+  versements: { total: number; count: number };
+  topDues: { name: string; balance: number }[];
+  topDuesTotal?: number;
+  truckDeposits: { label: string; amount: number }[];
+}
 import { buildA4DocumentHtml } from '../printing/a4Template';
 import { buildUnifiedReceipt, printReceiptSmart, type UnifiedReceiptContext } from '../printing/unifiedReceipt';
 import { entityQrDataUrl, entityQrPayload } from '../utils/printer';
@@ -209,6 +218,7 @@ class PrintService {
         versementPaid: doc.payment?.amountPaid,
         versementRemaining: doc.payment?.remainingDue,
         loadingFee: doc.loadingFee,
+        sections: doc.sections,
       };
 
       const result = await printReceiptSmart(context);
@@ -491,8 +501,17 @@ class PrintService {
 
   /**
    * Print a Cash Register Session / Shift Report (Z-Report).
+   *
+   * `details` (optional) adds the ALL-DETAIL blocks the owner asked for:
+   * movement breakdown, versements of the session, customer dues snapshot,
+   * truck-settlement deposits. Absent = the classic summary prints.
    */
-  async printSessionReport(session: any, countedCash: number, closeNotes?: string): Promise<PrintResult> {
+  async printSessionReport(
+    session: any,
+    countedCash: number,
+    closeNotes?: string,
+    details?: SessionReportDetails
+  ): Promise<PrintResult> {
     const diff = countedCash - (session.expected_cash || 0);
     const items: PrintableItem[] = [
       { name: 'Solde d’ouverture', quantity: 1, unitPrice: session.opening_amount || 0, totalPrice: session.opening_amount || 0 },
@@ -503,6 +522,42 @@ class PrintService {
       { name: 'Écart de Caisse', quantity: 1, unitPrice: diff, totalPrice: diff },
     ];
 
+    const fmt = (v: number) => `${(v || 0).toLocaleString('fr-FR')} DZD`;
+    const sections: PrintableSection[] | undefined = details
+      ? [
+          ...(details.movements?.length
+            ? [{
+                title: 'MOUVEMENTS DE CAISSE',
+                rows: details.movements.map((m) => ({ label: m.label, value: fmt(m.amount) })),
+                footerLine: undefined as string | undefined,
+              }]
+            : []),
+          ...(details.versements && (details.versements.count > 0)
+            ? [{
+                title: 'VERSEMENTS (CLIENTS)',
+                rows: [
+                  { label: 'Nombre de versements', value: String(details.versements.count) },
+                  { label: 'Total versé', value: fmt(details.versements.total) },
+                ],
+              }]
+            : []),
+          ...(details.topDues?.length
+            ? [{
+                title: 'CRÉANCES CLIENTS (TOP)',
+                rows: details.topDues.map((d) => ({ label: d.name, value: fmt(d.balance) })),
+                footerLine: `Total créances: ${fmt(details.topDuesTotal || 0)}`,
+              }]
+            : []),
+          ...(details.truckDeposits?.length
+            ? [{
+                title: 'DÉPÔTS CLÔTURES CAMIONS',
+                rows: details.truckDeposits.map((d) => ({ label: d.label, value: fmt(d.amount) })),
+                footerLine: `Total déposé: ${fmt(details.truckDeposits.reduce((s, d) => s + d.amount, 0))}`,
+              }]
+            : []),
+        ].filter((s) => s.rows.length > 0)
+      : undefined;
+
     const doc: PrintableDocument = {
       id: session.id,
       documentNumber: `CLOTURE-${session.id}`,
@@ -512,6 +567,7 @@ class PrintService {
       time: session.closed_at ? session.closed_at.slice(11) : new Date().toLocaleTimeString('fr-FR'),
       cashierName: session.user_name || 'Caissier',
       items,
+      sections,
       subtotal: session.total_sales || 0,
       discountTotal: 0,
       taxTotal: 0,
