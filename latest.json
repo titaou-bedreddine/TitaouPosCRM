@@ -1,11 +1,11 @@
 {
-  "version": "0.5.15",
-  "notes": "Instantaneous Settings tabs switching, styled in-app stock warning modal for zero and negative stock, session history action buttons visibility with admin password authorization, employee Start Date input with persistent storage and month period cycle calculation (handling February, leap years, and edge cases), and products inventory rendering fix.",
-  "pub_date": "2026-09-04T23:30:00.000Z",
+  "version": "1.0.11",
+  "notes": "Pack pricing from a full pack (shared switch with the mobile app), weekly truck itinerary editor with dots visual + print + map routes, truck recap & Z report with ALL details (versements/expenses/dues), dashboard analytics print, per-family reports, price edits locked to Owner/Admin.",
+  "pub_date": "2026-12-06T03:08:57.000Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVURFk5NkxzY2xKTmdLV0xNWTNVQ3Q5RHRYR0pXWkl1V0I2Z05QRlBCeG1qRHRaZWVoem1zSXJLMUh1Q1Ryb2UyTkdNT0RRQUdwZDVFMHZJaGZvL040ZGlwanNCMlNEckFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzg4NTY3MTAyCWZpbGU6VGl0YW91UE9TXzAuNS4xNV94NjQtc2V0dXAuZXhlCnhWSUxWaCtaZXVrallYVHg2Z2RrS05YbkM0WmpxSk5lWGx1a1FpZlhWOUsvcG1zWVZVaDZBSnpSMXVJdHhBc1BEWHNmT2Vsc0RKcTZncUpGdmJXZ0NBPT0K",
-      "url": "https://github.com/titaou-bedreddine/TitaouPosT/releases/download/v0.5.15/TitaouPOS_0.5.15_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVURFk5NkxzY2xKTmdmTUtBQy9RWEI2R2dOZ3BzWjBET3JTYVhLSGZEYmJlcDFISUhXdHZuMTk0aCtkcmt1UUVWQnQwNWo1cEJtaWpwaGZ6N1c4VTBFNzFJUFYvbG9BdXdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTI2NTIwCWZpbGU6VGl0YW91IE9uZV8xLjAuMTFfeDY0LXNldHVwLmV4ZQpqVTZBUnd5NGx1aFNkNmhMSCtJQm9uSmovcWNtUXZKMFg2TkdFdlRUZ2drMjRLeE9teUo1MzN0TXNLZ2htYUw0elZ3TC9BbjlTMFJZOVB4a3hnYzJEUT09Cg==",
+      "url": "https://github.com/titaou-bedreddine/TitaouPosCRM/releases/download/v1.0.11/TitaouOne-POS-1.0.11.exe"
     }
   }
 }
